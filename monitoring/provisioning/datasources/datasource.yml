@@ -1,0 +1,21 @@
+# ══════════════════════════════════════════════════════════════
+# Grafana Datasource Provisioning
+# ══════════════════════════════════════════════════════════════
+# Automatically configures Prometheus as the default data source
+# when Grafana starts up. No manual configuration needed.
+# ══════════════════════════════════════════════════════════════
+
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    # Use the Docker Compose service name as the hostname
+    url: http://prometheus:9090
+    isDefault: true
+    editable: true
+    uid: prometheus
+    jsonData:
+      # Set a short scrape interval for responsive dashboards
+      timeInterval: "5s"

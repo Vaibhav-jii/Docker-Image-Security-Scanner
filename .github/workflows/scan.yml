@@ -1,0 +1,216 @@
+# ══════════════════════════════════════════════════════════════
+# GitHub Actions — Docker Security Scan Pipeline
+# ══════════════════════════════════════════════════════════════
+# This workflow runs on every push to main and performs:
+#   1. Build the Docker image
+#   2. Scan with Trivy for vulnerabilities
+#   3. Generate SBOM with Syft
+#   4. Enforce security policy with OPA
+#   5. Fail the pipeline if CRITICAL or HIGH CVEs are found
+# ══════════════════════════════════════════════════════════════
+
+name: 🔒 Docker Security Scan Pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  security-scan:
+    name: 🛡️ Security Scan & Policy Gate
+    runs-on: ubuntu-latest
+
+    steps:
+      # ── Step 1: Checkout the repository code ──────────────────
+      - name: 📥 Checkout code
+        uses: actions/checkout@v4
+
+      # ── Step 2: Set up Docker Buildx for image building ──────
+      - name: 🐳 Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # ── Step 3: Build the Docker image from app/ directory ───
+      - name: 🏗️ Build Docker image
+        run: |
+          echo "════════════════════════════════════════════════"
+          echo "  Building Docker image: security-scan-demo"
+          echo "════════════════════════════════════════════════"
+          docker build -t security-scan-demo:latest ./app
+          echo ""
+          echo "✅ Image built successfully"
+          docker images security-scan-demo:latest
+
+      # ── Step 4: Run Trivy vulnerability scan ─────────────────
+      - name: 🔍 Run Trivy vulnerability scan
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: "security-scan-demo:latest"
+          format: "json"
+          output: "trivy-report.json"
+          severity: "CRITICAL,HIGH,MEDIUM,LOW"
+
+      # ── Step 5: Display scan summary in logs ─────────────────
+      - name: 📊 Display Trivy scan summary
+        run: |
+          echo ""
+          echo "════════════════════════════════════════════════"
+          echo "  TRIVY SCAN RESULTS SUMMARY"
+          echo "════════════════════════════════════════════════"
+          echo ""
+          CRITICAL=$(cat trivy-report.json | python3 -c "
+          import json, sys
+          data = json.load(sys.stdin)
+          count = sum(1 for r in data.get('Results', []) for v in r.get('Vulnerabilities', []) if v.get('Severity') == 'CRITICAL')
+          print(count)")
+          HIGH=$(cat trivy-report.json | python3 -c "
+          import json, sys
+          data = json.load(sys.stdin)
+          count = sum(1 for r in data.get('Results', []) for v in r.get('Vulnerabilities', []) if v.get('Severity') == 'HIGH')
+          print(count)")
+          MEDIUM=$(cat trivy-report.json | python3 -c "
+          import json, sys
+          data = json.load(sys.stdin)
+          count = sum(1 for r in data.get('Results', []) for v in r.get('Vulnerabilities', []) if v.get('Severity') == 'MEDIUM')
+          print(count)")
+          LOW=$(cat trivy-report.json | python3 -c "
+          import json, sys
+          data = json.load(sys.stdin)
+          count = sum(1 for r in data.get('Results', []) for v in r.get('Vulnerabilities', []) if v.get('Severity') == 'LOW')
+          print(count)")
+          TOTAL=$((CRITICAL + HIGH + MEDIUM + LOW))
+          echo "  🔴 CRITICAL:  $CRITICAL"
+          echo "  🟠 HIGH:      $HIGH"
+          echo "  🟡 MEDIUM:    $MEDIUM"
+          echo "  🔵 LOW:       $LOW"
+          echo "  ─────────────────────"
+          echo "  📊 TOTAL:     $TOTAL"
+          echo ""
+
+      # ── Step 6: Generate SBOM (Software Bill of Materials) ───
+      - name: 📦 Generate SBOM with Syft
+        uses: anchore/sbom-action@v0
+        with:
+          image: security-scan-demo:latest
+          output-file: sbom.spdx.json
+          format: spdx-json
+
+      # ── Step 7: Display SBOM summary ─────────────────────────
+      - name: 📋 Display SBOM summary
+        run: |
+          echo ""
+          echo "════════════════════════════════════════════════"
+          echo "  SOFTWARE BILL OF MATERIALS (SBOM)"
+          echo "════════════════════════════════════════════════"
+          PACKAGES=$(cat sbom.spdx.json | python3 -c "
+          import json, sys
+          data = json.load(sys.stdin)
+          pkgs = data.get('packages', [])
+          print(len(pkgs))")
+          echo "  📦 Total packages cataloged: $PACKAGES"
+          echo "  📄 Format: SPDX JSON"
+          echo "  📁 File: sbom.spdx.json"
+          echo ""
+
+      # ── Step 8: Install OPA (Open Policy Agent) ──────────────
+      - name: ⚖️ Install OPA
+        run: |
+          curl -L -o /usr/local/bin/opa \
+            https://openpolicyagent.org/downloads/v0.60.0/opa_linux_amd64_static
+          chmod 755 /usr/local/bin/opa
+          echo "✅ OPA $(opa version | head -1) installed"
+
+      # ── Step 9: Run OPA security policy check ────────────────
+      - name: ⚖️ Run OPA Security Policy Check
+        id: opa_check
+        run: |
+          echo ""
+          echo "════════════════════════════════════════════════"
+          echo "  OPA SECURITY POLICY EVALUATION"
+          echo "════════════════════════════════════════════════"
+          echo ""
+
+          # Evaluate the security policy against Trivy results
+          VERDICT=$(opa eval \
+            --input trivy-report.json \
+            --data policies/security.rego \
+            "data.security.verdict" \
+            --format raw 2>/dev/null | tr -d '"')
+
+          CRITICAL_COUNT=$(opa eval \
+            --input trivy-report.json \
+            --data policies/security.rego \
+            "data.security.critical_count" \
+            --format raw 2>/dev/null)
+
+          HIGH_COUNT=$(opa eval \
+            --input trivy-report.json \
+            --data policies/security.rego \
+            "data.security.high_count" \
+            --format raw 2>/dev/null)
+
+          echo "  Policy file:     policies/security.rego"
+          echo "  Input data:      trivy-report.json"
+          echo "  Critical CVEs:   $CRITICAL_COUNT"
+          echo "  High CVEs:       $HIGH_COUNT"
+          echo ""
+          echo "  ┌─────────────────────────────────┐"
+          echo "  │  VERDICT:  $VERDICT"
+          echo "  └─────────────────────────────────┘"
+          echo ""
+
+          # Save verdict for the security gate step
+          echo "verdict=$VERDICT" >> $GITHUB_OUTPUT
+
+      # ── Step 10: Parse full results ──────────────────────────
+      - name: 📊 Parse detailed scan results
+        if: always()
+        run: python3 scripts/parse_results.py trivy-report.json || true
+
+      # ── Step 11: Upload scan artifacts ───────────────────────
+      - name: 📤 Upload scan artifacts
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: security-scan-results
+          path: |
+            trivy-report.json
+            sbom.spdx.json
+            results/
+
+      # ── Step 12: Security Gate — Pass or Fail ────────────────
+      - name: 🚦 Security Gate Decision
+        if: always()
+        run: |
+          VERDICT="${{ steps.opa_check.outputs.verdict }}"
+          echo ""
+          echo "╔══════════════════════════════════════════════════╗"
+
+          if [[ "$VERDICT" == "BLOCKED" ]]; then
+            echo "║  🚫 SECURITY GATE: FAILED                       ║"
+            echo "╠══════════════════════════════════════════════════╣"
+            echo "║                                                  ║"
+            echo "║  CRITICAL or HIGH vulnerabilities detected!      ║"
+            echo "║  This image must NOT be deployed to production.  ║"
+            echo "║                                                  ║"
+            echo "║  Action Required:                                ║"
+            echo "║  • Fix all CRITICAL and HIGH CVEs                ║"
+            echo "║  • Update base image and dependencies            ║"
+            echo "║  • Re-run the pipeline after fixes               ║"
+            echo "║                                                  ║"
+            echo "╚══════════════════════════════════════════════════╝"
+            exit 1
+          else
+            echo "║  ✅ SECURITY GATE: PASSED                        ║"
+            echo "╠══════════════════════════════════════════════════╣"
+            echo "║                                                  ║"
+            echo "║  No CRITICAL or HIGH vulnerabilities found.      ║"
+            echo "║  This image is approved for deployment.          ║"
+            echo "║                                                  ║"
+            echo "╚══════════════════════════════════════════════════╝"
+          fi

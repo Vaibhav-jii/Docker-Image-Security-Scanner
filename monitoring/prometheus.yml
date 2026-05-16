@@ -1,0 +1,27 @@
+# ══════════════════════════════════════════════════════════════
+# Prometheus Configuration
+# ══════════════════════════════════════════════════════════════
+# Scrapes metrics from the Pushgateway service where our
+# Trivy scan results are pushed after each scan run.
+# ══════════════════════════════════════════════════════════════
+
+global:
+  # How often Prometheus scrapes targets for new metrics
+  scrape_interval: 5s
+
+  # How often rules are evaluated (alerting rules, recording rules)
+  evaluation_interval: 5s
+
+# ── Scrape Targets ───────────────────────────────────────────
+scrape_configs:
+  # Scrape Prometheus itself (for health monitoring)
+  - job_name: "prometheus"
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # Scrape the Pushgateway where Trivy scan metrics are pushed
+  # honor_labels: true preserves the original job labels from pushed metrics
+  - job_name: "pushgateway"
+    honor_labels: true
+    static_configs:
+      - targets: ["pushgateway:9091"]

@@ -1,0 +1,23 @@
+# Scan results (generated at runtime)
+results/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# macOS
+.DS_Store
+
+# Docker
+*.tar
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Grafana data (volumes)
+grafana-data/
+prometheus-data/
